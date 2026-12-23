@@ -76,6 +76,9 @@ modules.builtin
 !.gitignore
 !.mailmap
 !.cocciconfig
+!.github/
+!AnyKernel3/.github/
+!AnyKernel3/.github/**
 
 #
 # Generated include files

@@ -1,0 +1,179 @@
+name: Build miatoll kernel
+
+env:
+  ARCH: arm64
+  DEFCONFIG: vendor/xiaomi/miatoll_defconfig
+  CROSS_COMPILE: aarch64-linux-gnu-
+  CC: clang
+  HOSTCC: clang
+  HOSTCXX: clang++
+  HOSTLDFLAGS: -fuse-ld=lld
+  AR: llvm-ar
+  NM: llvm-nm
+  OBJCOPY: llvm-objcopy
+  OBJDUMP: llvm-objdump
+  STRIP: llvm-strip
+  LD: ld.lld
+  LLVM_IAS: "1"
+  NEUTRON_TAG: "10032024"
+  NEUTRON_SHA256: "350448deece7ca012d6d59a920d6ab74960114b69bc7dfdc82884d2d7f5ee5df"
+
+on:
+  workflow_dispatch:
+    inputs:
+      enable_kernelsu:
+        description: Include KernelSU-Next in the build
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: miatoll-kernel-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build miatoll
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Check out kernel
+        uses: actions/checkout@v4
+
+      - name: Cache Neutron Clang
+        id: neutron-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/neutron-clang
+          key: ${{ runner.os }}-neutron-clang-${{ env.NEUTRON_TAG }}-${{ env.NEUTRON_SHA256 }}-bolt
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            bc bison build-essential cpio flex \
+            libelf-dev libncurses-dev libssl-dev python3 unzip zip zstd
+
+      - name: Download and BOLT Neutron Clang
+        if: steps.neutron-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          toolchain_dir="$RUNNER_TEMP/neutron-clang"
+          archive="$RUNNER_TEMP/neutron-clang.tar.zst"
+          mkdir -p "$toolchain_dir"
+          curl --fail --location --retry 3 --silent --show-error \
+            "https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/${NEUTRON_TAG}/neutron-clang-${NEUTRON_TAG}.tar.zst" \
+            --output "$archive"
+          printf '%s  %s\n' "$NEUTRON_SHA256" "$archive" | sha256sum --check -
+          tar --zstd -xf "$archive" -C "$toolchain_dir"
+          rm -f "$archive"
+          for binary in clang-19 lld; do
+            if ! grep -aFq 'BOLT revision:' "$toolchain_dir/bin/$binary"; then
+              echo "Expected pre-optimized BOLT binary missing: $binary" >&2
+              exit 1
+            fi
+          done
+          touch "$toolchain_dir/.bolt-ready"
+
+      - name: Validate and expose Neutron Clang
+        shell: bash
+        run: |
+          set -euo pipefail
+          toolchain_dir="$RUNNER_TEMP/neutron-clang"
+          test -f "$toolchain_dir/.bolt-ready"
+          for tool in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-strip; do
+            if [[ ! -x "$toolchain_dir/bin/$tool" ]]; then
+              echo "Required Neutron tool missing or not executable: $tool" >&2
+              exit 1
+            fi
+          done
+          echo "$toolchain_dir/bin" >> "$GITHUB_PATH"
+          export PATH="$toolchain_dir/bin:$PATH"
+          clang --version
+          ld.lld --version
+
+      - name: Set up KernelSU-Next
+        if: ${{ inputs.enable_kernelsu }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --silent --show-error \
+            https://raw.githubusercontent.com/belalmuhamedd/KernelSU-Next/legacy/kernel/setup.sh \
+            --output "$RUNNER_TEMP/setup-kernelsu.sh"
+          bash "$RUNNER_TEMP/setup-kernelsu.sh"
+
+      - name: Configure and build kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          export OUT_DIR="$GITHUB_WORKSPACE/out"
+          mkdir -p "$OUT_DIR"
+
+          ld_path="$(command -v "$LD")"
+          make_args=(
+            "ARCH=$ARCH"
+            "CROSS_COMPILE=$CROSS_COMPILE"
+            "CC=$CC"
+            "HOSTCC=$HOSTCC"
+            "HOSTCXX=$HOSTCXX"
+            "HOSTLDFLAGS=$HOSTLDFLAGS"
+            "AR=$AR"
+            "NM=$NM"
+            "OBJCOPY=$OBJCOPY"
+            "OBJDUMP=$OBJDUMP"
+            "STRIP=$STRIP"
+            "LD=$ld_path"
+            "LLVM_IAS=$LLVM_IAS"
+          )
+
+          ulimit -s unlimited
+          make -C "$GITHUB_WORKSPACE" -j"$(nproc --all)" O="$OUT_DIR" "${make_args[@]}" "$DEFCONFIG"
+          make -C "$GITHUB_WORKSPACE" -j"$(nproc --all)" O="$OUT_DIR" "${make_args[@]}" Image.gz-dtb
+          test -s "$OUT_DIR/arch/arm64/boot/Image.gz-dtb"
+          test -s "$OUT_DIR/arch/arm64/boot/dts/qcom/cust-atoll-ab.dtb"
+
+      - name: Package AnyKernel3 ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$GITHUB_WORKSPACE/out/arch/arm64/boot/Image.gz-dtb"
+          dtb_source="$GITHUB_WORKSPACE/out/arch/arm64/boot/dts/qcom/cust-atoll-ab.dtb"
+          template_dir="$GITHUB_WORKSPACE/AnyKernel3"
+          package_dir="$RUNNER_TEMP/AnyKernel3-package"
+          zip_path="$GITHUB_WORKSPACE/AnyKernel3-miatoll-${GITHUB_SHA::7}.zip"
+
+          test -s "$image"
+          test -s "$dtb_source"
+          test -f "$template_dir/anykernel.sh"
+          test -f "$template_dir/tools/ak3-core.sh"
+          test -f "$template_dir/LICENSE"
+          grep -Fq 'device.name1=miatoll' "$template_dir/anykernel.sh"
+          mkdir -p "$package_dir"
+          cp -a "$template_dir/." "$package_dir/"
+          cp "$image" "$package_dir/Image.gz-dtb"
+          cp "$dtb_source" "$package_dir/dtb"
+
+          cd "$package_dir"
+          zip -r9q "$zip_path" * -x README.md '*placeholder'
+
+          unzip -Z1 "$zip_path" > "$RUNNER_TEMP/anykernel-contents.txt"
+          grep -Fxq 'Image.gz-dtb' "$RUNNER_TEMP/anykernel-contents.txt"
+          grep -Fxq 'dtb' "$RUNNER_TEMP/anykernel-contents.txt"
+          grep -Fxq 'anykernel.sh' "$RUNNER_TEMP/anykernel-contents.txt"
+          grep -Fxq 'LICENSE' "$RUNNER_TEMP/anykernel-contents.txt"
+          grep -Fxq 'tools/ak3-core.sh' "$RUNNER_TEMP/anykernel-contents.txt"
+          if grep -Fxq 'Image.gz' "$RUNNER_TEMP/anykernel-contents.txt"; then
+            echo "Standalone Image.gz must not be packaged" >&2
+            exit 1
+          fi
+
+      - name: Upload flashable AnyKernel3 ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnyKernel3-miatoll-${{ github.sha }}
+          path: AnyKernel3-miatoll-*.zip
+          if-no-files-found: error

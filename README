@@ -16,3 +16,21 @@ See Documentation/00-INDEX for a list of what is contained in each file.
 Please read the Documentation/process/changes.rst file, as it contains the
 requirements for building and running the kernel, and information about
 the problems which may result by upgrading your kernel.
+
+Automated miatoll build
+=======================
+
+The GitHub Actions workflow in `.github/workflows/build-miatoll.yml` builds
+this checkout with `arch/arm64/configs/vendor/xiaomi/miatoll_defconfig`.
+Run **Build miatoll kernel** from the Actions tab to start a build. KernelSU-Next
+is enabled by default and can be disabled when starting the workflow. Build
+settings are kept in the workflow. Builds use a checksum-pinned Neutron Clang
+release with its PGO+BOLT-optimized compiler and linker. The local `AnyKernel3/`
+directory supplies the flashable ZIP template without a build-time clone.
+The miatoll config explicitly enables ThinLTO and disables debug symbols and
+scheduler statistics for release builds. Successful runs package `Image.gz-dtb`
+into the Miatoll-configured AnyKernel3 tree and upload
+the flashable ZIP as an artifact. `Image.gz-dtb` is used because this kernel
+builds the compressed image with its DTBs appended. The ZIP also includes
+`cust-atoll-ab.dtb` as `dtb` for AnyKernel3's separate DTB component; standalone
+`Image.gz` and overlay `.dtbo` files are not packaged.
