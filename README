@@ -23,8 +23,9 @@ Automated miatoll build
 The GitHub Actions workflow in `.github/workflows/build-miatoll.yml` builds
 this checkout with `arch/arm64/configs/vendor/xiaomi/miatoll_defconfig`.
 Run **Build miatoll kernel** from the Actions tab to start a build. KernelSU-Next
-is enabled by default and can be disabled when starting the workflow. Build
-settings are kept in the workflow. Builds use a checksum-pinned Neutron Clang
+is vendored in `drivers/kernelsu` at a fixed upstream-fork revision and uses
+the kernel's manual syscall hooks. Build settings are kept in the workflow.
+Builds use a checksum-pinned Neutron Clang
 release with its PGO+BOLT-optimized compiler and linker. The local `AnyKernel3/`
 directory supplies the flashable ZIP template without a build-time clone.
 The miatoll config explicitly enables ThinLTO and disables debug symbols and

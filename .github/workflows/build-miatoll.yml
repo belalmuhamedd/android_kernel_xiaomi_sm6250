@@ -20,12 +20,6 @@ env:
 
 on:
   workflow_dispatch:
-    inputs:
-      enable_kernelsu:
-        description: Include KernelSU-Next in the build
-        required: false
-        default: true
-        type: boolean
 
 permissions:
   contents: read
@@ -95,16 +89,6 @@ jobs:
           export PATH="$toolchain_dir/bin:$PATH"
           clang --version
           ld.lld --version
-
-      - name: Set up KernelSU-Next
-        if: ${{ inputs.enable_kernelsu }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          curl --fail --location --retry 3 --silent --show-error \
-            https://raw.githubusercontent.com/belalmuhamedd/KernelSU-Next/legacy/kernel/setup.sh \
-            --output "$RUNNER_TEMP/setup-kernelsu.sh"
-          bash "$RUNNER_TEMP/setup-kernelsu.sh"
 
       - name: Configure and build kernel
         shell: bash
